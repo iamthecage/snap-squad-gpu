@@ -1,3 +1,6 @@
 [submodule "snap-squad"]
 	path = snap-squad
 	url = /home/iamthecage/kernel_agents/snap-squad
+[submodule "intellikit"]
+	path = intellikit
+	url = /home/iamthecage/kernel_agents/intellikit
