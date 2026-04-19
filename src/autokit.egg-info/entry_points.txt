@@ -1,0 +1,3 @@
+[console_scripts]
+autokit = autokit.cli:main
+autokit-mcp = autokit.mcp.server:main

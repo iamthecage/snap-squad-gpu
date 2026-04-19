@@ -1,0 +1,8 @@
+click>=8.0
+rich>=13.0
+metrix
+fastmcp>=2.0.0
+
+[dev]
+pytest>=7.0
+ruff

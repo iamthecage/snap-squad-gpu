@@ -1,0 +1,25 @@
+Metadata-Version: 2.4
+Name: autokit
+Version: 0.1.dev127+gbfae76d2b
+Summary: GPU kernel optimization orchestrator for AMD ROCm — profile, tune, and validate across the full stack
+Author: AMDResearch
+License: MIT
+Keywords: amd,gpu,rocm,optimization,kernel,profiling,rdna4,cdna
+Classifier: Development Status :: 3 - Alpha
+Classifier: Intended Audience :: Developers
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Topic :: Software Development :: Testing
+Classifier: Topic :: System :: Hardware
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: click>=8.0
+Requires-Dist: rich>=13.0
+Requires-Dist: metrix
+Requires-Dist: fastmcp>=2.0.0
+Provides-Extra: dev
+Requires-Dist: pytest>=7.0; extra == "dev"
+Requires-Dist: ruff; extra == "dev"
