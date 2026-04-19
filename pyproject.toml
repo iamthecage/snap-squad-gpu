@@ -41,4 +41,4 @@ autokit-mcp = "autokit.mcp.server:main"
 where = ["src"]
 
 [tool.setuptools_scm]
-root = ".."
+root = "."

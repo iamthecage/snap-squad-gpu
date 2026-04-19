@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: autokit
-Version: 0.1.dev127+gbfae76d2b
+Version: 0.0.0
 Summary: GPU kernel optimization orchestrator for AMD ROCm — profile, tune, and validate across the full stack
 Author: AMDResearch
 License: MIT
