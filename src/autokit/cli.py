@@ -153,46 +153,6 @@ def analyze():
     """ISA disassembly and analysis (data only — agents interpret)."""
 
 
-@analyze.command("kernel")
-@click.argument("obj_file", type=click.Path(exists=True))
-@click.option("--kernel", "-k", default=None, help="Specific kernel name")
-@click.option("--output", "-o", default=None, help="Output JSON file")
-def analyze_kernel_cmd(obj_file: str, kernel: str | None, output: str | None):
-    """Disassemble and report raw ISA metrics for a kernel."""
-    from autokit.isa import analyze_kernel, analyze_object
-
-    obj_path = Path(obj_file)
-
-    if kernel:
-        analysis = analyze_kernel(obj_path, kernel)
-        data = {
-            "kernel": analysis.kernel_name,
-            "instruction_count": analysis.instruction_count,
-            "category_counts": analysis.category_counts,
-            "metrics": analysis.metrics,
-        }
-    else:
-        analyses = analyze_object(obj_path, max_kernels=5)
-        data = {
-            "file": str(obj_path),
-            "kernels": [
-                {
-                    "kernel": a.kernel_name,
-                    "instruction_count": a.instruction_count,
-                    "category_counts": a.category_counts,
-                    "metrics": a.metrics,
-                }
-                for a in analyses
-            ],
-        }
-
-    if output:
-        Path(output).write_text(json.dumps(data, indent=2))
-        console.print(f"[green]Written to {output}[/green]")
-    else:
-        console.print(json.dumps(data, indent=2))
-
-
 @analyze.command("list")
 @click.argument("obj_file", type=click.Path(exists=True))
 def analyze_list_cmd(obj_file: str):
@@ -232,6 +192,328 @@ def analyze_diff_cmd(obj_a: str, obj_b: str, kernel: str, output: str | None):
         console.print(f"[green]Written to {output}[/green]")
     else:
         console.print(json.dumps(result, indent=2))
+
+
+@analyze.command("report")
+@click.argument("target", type=click.Path(exists=True))
+@click.option("--kernel", "-k", default=None, help="Filter to kernels matching this substring")
+@click.option("--workspace", "-w", default=None, help="Override workspace directory (default: ~/.autokit/reports/<backend>/<name>/)")
+@click.option("--arch", default="gfx1201", help="GPU architecture")
+@click.option("--output", "-o", default=None, help="Copy final report to this path")
+def analyze_report_cmd(target: str, kernel: str | None, workspace: str | None, arch: str, output: str | None):
+    """Analyze kernels in a .co file — exhaustive findings, resumable.
+
+    Extracts the ELF, disassembles, classifies instructions, and generates
+    comprehensive findings. Progress is saved after every kernel so
+    interrupted runs can resume.
+
+    Use -k to filter to a single kernel (substring match on kernel name).
+    Without -k, all kernels in the .co are analyzed.
+
+    Reports are stored persistently under ~/.autokit/reports/<backend>/<name>/
+    and can be listed with `autokit analyze list-reports`.
+
+    \b
+    Examples:
+      autokit analyze report /opt/rocm/lib/rocblas/library/TensileLibrary_...gfx1201.co
+      autokit analyze report library.co -k MT64x64x16_MI16
+      autokit analyze report kernel.co -w /tmp/my_analysis/
+    """
+    from autokit.analyze.report import AnalysisReport, default_workspace, detect_backend
+
+    target_path = Path(target)
+    if workspace is None:
+        workspace = str(default_workspace(target))
+
+    def progress(name: str, idx: int, total: int):
+        short_name = name[:60] + "..." if len(name) > 60 else name
+        console.print(f"  [{idx}/{total}] {short_name}")
+
+    backend = detect_backend(target)
+    console.print(f"[bold]Analyzing: {target_path.name}[/bold]")
+    console.print(f"[dim]Backend: {backend}[/dim]")
+    if kernel:
+        console.print(f"[dim]Kernel filter: {kernel}[/dim]")
+    console.print(f"[dim]Workspace: {workspace}[/dim]")
+    console.print(f"[dim]Arch: {arch}[/dim]\n")
+
+    report = AnalysisReport.create(target, workspace, arch=arch, kernel_filter=kernel)
+
+    try:
+        report_path = report.run(progress_cb=progress)
+    except Exception as e:
+        console.print(f"\n[red]Error: {e}[/red]")
+        console.print(f"[yellow]Progress saved. Resume with:[/yellow]")
+        console.print(f"  autokit analyze resume {report.workspace}/report.json")
+        raise SystemExit(1)
+
+    # Print summary
+    s = report.summary
+    console.print(f"\n[bold green]Analysis complete[/bold green]")
+    console.print(f"  Kernels: {s.get('analyzed', 0)}/{s.get('total_kernels', 0)} analyzed, {s.get('errored', 0)} errors")
+    console.print(f"  Findings: {s.get('total_findings', 0)}")
+
+    sev = s.get("severity_counts", {})
+    if sev:
+        parts = []
+        for level in ("critical", "high", "medium", "low", "info"):
+            count = sev.get(level, 0)
+            if count:
+                color = {"critical": "red", "high": "red", "medium": "yellow", "low": "dim", "info": "dim"}.get(level, "")
+                parts.append(f"[{color}]{level}={count}[/{color}]")
+        console.print(f"    {', '.join(parts)}")
+
+    pgr0 = s.get("pgr0_count", 0)
+    plr0 = s.get("plr0_count", 0)
+    total = s.get("total_kernels", 1)
+    if pgr0 or plr0:
+        console.print(f"  Prefetch: {pgr0}/{total} kernels have PGR=0, {plr0}/{total} have PLR=0")
+
+    console.print(f"\n  Report: {report_path}")
+
+    if output:
+        import shutil
+        shutil.copy2(report_path, output)
+        console.print(f"  Copied to: {output}")
+
+
+@analyze.command("resume")
+@click.argument("report_file", type=click.Path(exists=True))
+@click.option("--output", "-o", default=None, help="Copy final report to this path")
+def analyze_resume_cmd(report_file: str, output: str | None):
+    """Resume an interrupted analysis report.
+
+    Picks up where the last run left off — only analyzes kernels that
+    are still in 'pending' status.
+    """
+    from autokit.analyze.report import AnalysisReport
+
+    report = AnalysisReport.load(report_file)
+    pending = sum(1 for ke in report.kernels.values() if ke.status == "pending")
+    if pending == 0:
+        console.print(f"[green]All {report.total_kernels} kernels already analyzed.[/green]")
+        console.print(f"  Report: {report_file}")
+        return
+
+    def progress(name: str, idx: int, total: int):
+        short_name = name[:60] + "..." if len(name) > 60 else name
+        console.print(f"  [{idx}/{total}] {short_name}")
+
+    console.print(f"[bold]Resuming analysis: {Path(report.target).name}[/bold]")
+    console.print(f"[dim]{pending} kernels remaining[/dim]\n")
+
+    try:
+        report_path = report.run(progress_cb=progress)
+    except Exception as e:
+        console.print(f"\n[red]Error: {e}[/red]")
+        console.print(f"[yellow]Progress saved. Resume again with:[/yellow]")
+        console.print(f"  autokit analyze resume {report_file}")
+        raise SystemExit(1)
+
+    s = report.summary
+    console.print(f"\n[bold green]Analysis complete[/bold green]")
+    console.print(f"  Kernels: {s.get('analyzed', 0)}/{s.get('total_kernels', 0)}")
+    console.print(f"  Findings: {s.get('total_findings', 0)}")
+    console.print(f"  Report: {report_path}")
+
+    if output:
+        import shutil
+        shutil.copy2(report_path, output)
+        console.print(f"  Copied to: {output}")
+
+
+@analyze.command("batch")
+@click.argument("backend", type=click.Choice(["rocblas", "hipblaslt"]))
+@click.option("--arch", default="gfx1201", help="GPU architecture")
+def analyze_batch_cmd(backend: str, arch: str):
+    """Analyze ALL .co files for a library backend.
+
+    Discovers every .co file under the library's install path,
+    runs a full report for each, and prints a summary table.
+
+    \b
+    Examples:
+      autokit analyze batch rocblas
+      autokit analyze batch rocblas --arch gfx1200
+      autokit analyze batch hipblaslt
+    """
+    from autokit.analyze.report import AnalysisReport, default_workspace, library_co_paths
+
+    co_files = library_co_paths(backend, arch)
+    if not co_files:
+        console.print(f"[red]No .co files found for {backend} (arch={arch})[/red]")
+        raise SystemExit(1)
+
+    console.print(f"[bold]Batch analysis: {backend}[/bold]")
+    console.print(f"[dim]Found {len(co_files)} .co files for {arch}[/dim]\n")
+
+    results: list[dict] = []
+    for i, co_path in enumerate(co_files):
+        console.print(f"[bold][{i + 1}/{len(co_files)}] {co_path.name}[/bold]")
+        workspace = str(default_workspace(str(co_path)))
+
+        try:
+            report = AnalysisReport.create(str(co_path), workspace, arch=arch)
+            report_path = report.run()
+            s = report.summary
+            results.append({
+                "file": co_path.name,
+                "status": "complete",
+                "kernels": s.get("total_kernels", 0),
+                "findings": s.get("total_findings", 0),
+                "path": str(report_path),
+            })
+            console.print(f"  [green]{s.get('total_kernels', 0)} kernels, {s.get('total_findings', 0)} findings[/green]")
+        except Exception as e:
+            results.append({
+                "file": co_path.name,
+                "status": "error",
+                "kernels": 0,
+                "findings": 0,
+                "error": str(e),
+            })
+            console.print(f"  [red]Error: {e}[/red]")
+
+    # Summary table
+    console.print(f"\n[bold]Batch Summary: {backend}[/bold]")
+    t = Table()
+    t.add_column("File")
+    t.add_column("Status")
+    t.add_column("Kernels", justify="right")
+    t.add_column("Findings", justify="right")
+
+    total_kernels = 0
+    total_findings = 0
+    for r in results:
+        color = "green" if r["status"] == "complete" else "red"
+        t.add_row(
+            r["file"],
+            f"[{color}]{r['status']}[/{color}]",
+            str(r["kernels"]),
+            str(r["findings"]),
+        )
+        total_kernels += r["kernels"]
+        total_findings += r["findings"]
+
+    t.add_row("", "[bold]TOTAL[/bold]", f"[bold]{total_kernels}[/bold]", f"[bold]{total_findings}[/bold]")
+    console.print(t)
+
+
+@analyze.command("list-reports")
+@click.option("--backend", "-b", default=None, help="Filter by backend (rocblas, hipblaslt, etc.)")
+def analyze_list_reports_cmd(backend: str | None):
+    """List all stored analysis reports.
+
+    Reports are stored under ~/.autokit/reports/<backend>/<name>/.
+    """
+    from autokit.analyze.report import list_reports, REPORTS_BASE
+
+    reports = list_reports(backend)
+    if not reports:
+        console.print(f"[dim]No reports found in {REPORTS_BASE}[/dim]")
+        return
+
+    t = Table(title="Analysis Reports")
+    t.add_column("Backend")
+    t.add_column("Name")
+    t.add_column("Status")
+    t.add_column("Kernels", justify="right")
+    t.add_column("Findings", justify="right")
+    t.add_column("Updated")
+
+    for r in reports:
+        status = r.get("status", "?")
+        color = {"complete": "green", "in_progress": "yellow", "corrupt": "red"}.get(status, "")
+        analyzed = r.get("analyzed", 0)
+        total = r.get("total_kernels", 0)
+        t.add_row(
+            r.get("backend", "?"),
+            r.get("name", "?"),
+            f"[{color}]{status}[/{color}]" if color else status,
+            f"{analyzed}/{total}",
+            str(r.get("findings", "")),
+            r.get("updated_at", ""),
+        )
+    console.print(t)
+    console.print(f"\n[dim]Reports dir: {REPORTS_BASE}[/dim]")
+
+
+@analyze.command("show-report")
+@click.argument("name")
+@click.option("--backend", "-b", default=None, help="Backend (auto-detected if only one match)")
+@click.option("--kernels", is_flag=True, help="Show per-kernel summary")
+def analyze_show_report_cmd(name: str, backend: str | None, kernels: bool):
+    """Show summary of a stored report by name.
+
+    \b
+    Examples:
+      autokit analyze show-report B8B8_HPA_gfx1201
+      autokit analyze show-report B8B8_HPA_gfx1201 --kernels
+    """
+    from autokit.analyze.report import list_reports, REPORTS_BASE
+
+    reports = list_reports(backend)
+    matches = [r for r in reports if r["name"] == name]
+    if not matches:
+        # Try substring match
+        matches = [r for r in reports if name in r["name"]]
+    if not matches:
+        console.print(f"[red]No report matching '{name}'. Use `autokit analyze list-reports`.[/red]")
+        raise SystemExit(1)
+    if len(matches) > 1:
+        console.print(f"[yellow]Multiple matches:[/yellow]")
+        for m in matches:
+            console.print(f"  {m['backend']}/{m['name']}")
+        console.print("Specify --backend to disambiguate.")
+        raise SystemExit(1)
+
+    r = matches[0]
+    data = json.loads(Path(r["path"]).read_text())
+    s = data.get("summary", {})
+
+    console.print(f"[bold]{r['backend']}/{r['name']}[/bold]")
+    console.print(f"  Target: {data.get('target', '?')}")
+    console.print(f"  Status: {data.get('status', '?')}")
+    console.print(f"  Kernels: {s.get('analyzed', 0)}/{s.get('total_kernels', 0)}, {s.get('errored', 0)} errors")
+    console.print(f"  Findings: {s.get('total_findings', 0)}")
+
+    sev = s.get("severity_counts", {})
+    if sev:
+        parts = []
+        for level in ("critical", "high", "medium", "low", "info"):
+            count = sev.get(level, 0)
+            if count:
+                color = {"critical": "red", "high": "red", "medium": "yellow", "low": "dim", "info": "dim"}.get(level, "")
+                parts.append(f"[{color}]{level}={count}[/{color}]")
+        console.print(f"    {', '.join(parts)}")
+
+    console.print(f"  Created: {data.get('created_at', '?')}")
+    console.print(f"  Updated: {data.get('updated_at', '?')}")
+    console.print(f"  Path: {r['path']}")
+
+    if kernels:
+        console.print()
+        kt = Table(title="Kernels")
+        kt.add_column("Kernel", max_width=60)
+        kt.add_column("Instructions", justify="right")
+        kt.add_column("VGPRs", justify="right")
+        kt.add_column("Critical", justify="right")
+        kt.add_column("High", justify="right")
+        kt.add_column("Findings", justify="right")
+
+        for kname, kdata in data.get("kernels", {}).items():
+            fc = kdata.get("finding_counts", {})
+            vgpr = kdata.get("profile", {}).get("vgpr_count", "?")
+            short = kname[:58] + ".." if len(kname) > 60 else kname
+            kt.add_row(
+                short,
+                str(kdata.get("instruction_count", "?")),
+                str(vgpr),
+                str(fc.get("critical", 0)),
+                str(fc.get("high", 0)),
+                str(len(kdata.get("findings", []))),
+            )
+        console.print(kt)
 
 
 # ── autokit bench ────────────────────────────────────────────────────────
@@ -367,6 +649,124 @@ def tune_tensile_cmd(config: str, output_dir: str, arch: str, threads: int):
         console.print(f"[red]✗ Build failed (exit {result.exit_code})[/red]")
         if result.stderr:
             console.print(result.stderr[:500])
+
+
+# ── autokit optimize ──────────────────────────────────────────────────────
+
+
+@main.command()
+@click.argument("target")
+@click.option("--budget", default=50, type=int, help="Max optimization iterations")
+@click.option("--workspace", default="workspace", help="Workspace directory for artifacts")
+@click.option("--model", default=None, help="Override model (e.g. claude-sonnet-4.6)")
+@click.option("--timeout", default=900, type=int, help="Agent timeout in seconds")
+@click.option("--backend", default=None, help="Agent backend (copilot, acp)")
+@click.option("--output", "-o", default=None, help="Write result JSON to file")
+def optimize(
+    target: str,
+    budget: int,
+    workspace: str,
+    model: str | None,
+    timeout: int,
+    backend: str | None,
+    output: str | None,
+):
+    """Optimize a GPU kernel, library config, or application.
+
+    TARGET can be:
+
+    \b
+      - A .co/.hsaco file     → ISA-level kernel optimization
+      - A .hip/.cpp file      → source-level kernel optimization
+      - A library name        → library solution sweep (rocblas, hipblaslt, ck, aiter)
+      - An app command        → full application optimization pipeline
+
+    This dispatches to the Blueprint agent (pipeline orchestrator), which
+    coordinates the full squad: Recon profiles, Scalpel extracts, Forge
+    optimizes, Accord validates, Specter advises on ISA, Ledger records.
+
+    Examples:
+
+    \b
+      autokit optimize kernel.co
+      autokit optimize matmul.hip
+      autokit optimize rocblas
+      autokit optimize "./my_gpu_app --size 4096"
+    """
+    from autokit.agents import AgentConfig, get_backend
+
+    try:
+        be = get_backend(backend)
+    except RuntimeError as e:
+        console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    # Build context-aware prompt for Blueprint
+    target_path = Path(target)
+    parts = [
+        f"Optimize target: {target}",
+        f"Budget: {budget} iterations",
+        f"Workspace: {workspace}",
+    ]
+
+    if target_path.exists():
+        suffix = target_path.suffix.lower()
+        if suffix in (".co", ".hsaco"):
+            from autokit.optimize.kernel_type import detect_kernel_type
+
+            ktype = detect_kernel_type(target_path)
+            parts.append(f"This is a GPU code object file ({suffix}), detected as: {ktype.kind} for {ktype.arch}.")
+            parts.append("")
+            parts.append(ktype.recipe)
+            parts.append("")
+            parts.append("After extraction, analyze the ISA, identify bottlenecks, and run the edit-bench loop.")
+            if ktype.kind == "tensile":
+                parts.append("Consult rdna4_kb/tensile-kernel-dispatch.md for kernarg layout and launch parameters.")
+        elif suffix in (".hip", ".cpp", ".cu"):
+            parts.append(f"This is a GPU source file ({suffix}).")
+            parts.append("Profile, identify bottlenecks, and optimize the source.")
+        elif suffix in (".py",):
+            parts.append("This is a Python/Triton kernel file.")
+            parts.append("Extract the kernel, profile, and optimize.")
+        elif suffix in (".yaml", ".yml"):
+            parts.append("This is a Tensile/library config file.")
+            parts.append("Rebuild and benchmark the library with this config.")
+        else:
+            parts.append(f"Unknown file type ({suffix}). Profile and analyze it.")
+    elif target in ("rocblas", "hipblaslt", "ck", "aiter"):
+        parts.append(f"This is a library name. Sweep solutions for {target} and find the best config.")
+    else:
+        parts.append("This looks like an application command. Run the full pipeline:")
+        parts.append("  1. Profile the app (Recon)")
+        parts.append("  2. Rank kernels by Amdahl impact")
+        parts.append("  3. Extract + optimize hot kernels (Scalpel → Forge)")
+        parts.append("  4. Validate correctness (Accord)")
+
+    prompt = "\n".join(parts)
+
+    console.print(f"[bold]Dispatching to Blueprint (pipeline orchestrator)[/bold]")
+    console.print(f"[dim]Target: {target}[/dim]")
+    console.print(f"[dim]Budget: {budget} iterations[/dim]\n")
+
+    config = AgentConfig(
+        model=model,
+        timeout=timeout,
+        budget=budget,
+    )
+
+    result = be.invoke("blueprint", prompt, config)
+
+    if result.success:
+        response = result.response_text
+        if output:
+            Path(output).write_text(response)
+            console.print(f"[green]Response written to {output}[/green]")
+        else:
+            console.print(response or "[dim]Agent returned no text.[/dim]")
+    else:
+        console.print(f"[red]Optimization failed (exit {result.exit_code})[/red]")
+        if result.stderr:
+            console.print(f"[red]{result.stderr}[/red]")
 
 
 # ── autokit validate ─────────────────────────────────────────────────────

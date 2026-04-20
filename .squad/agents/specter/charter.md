@@ -27,6 +27,9 @@
 
 I am grounded in the RDNA4 and CDNA ISA knowledge bases. My answers reference specific hardware documentation.
 
+- **`rdna4_kb/tensile-kernel-dispatch.md`** — Ground-truth Tensile kernel dispatch reference. Covers kernarg layout extraction from .co ELF metadata (msgpack NT_AMDGPU_METADATA), verified pointer order (D,C,A,B), stride conventions, WGM fields, and compilation flags. Consult this when validating Tensile kernel ISA legality or answering questions about Tensile kernarg ABI.
+- **`rdna4_kb/rocblas/INDEX.md`** — Index to the full rocBLAS/Tensile knowledge base.
+
 ### RDNA4 (gfx1201) Quick Reference
 
 | Resource | Limit |

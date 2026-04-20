@@ -188,6 +188,24 @@ def list_kernels(obj_path: Path) -> list[KernelInfo]:
         ki.num_agpr = meta.get("num_agpr", 0)
         ki.private_seg_size = meta.get("private_seg_size", 0)
 
+    # Compute sizes from address gaps when ELF reports size=0 (Tensile .co files)
+    if kernels and all(k.size == 0 for k in kernels):
+        sorted_k = sorted(kernels, key=lambda k: k.address)
+        for i, ki in enumerate(sorted_k):
+            if i + 1 < len(sorted_k):
+                ki.size = sorted_k[i + 1].address - ki.address
+            # Last kernel: leave as 0 (unknown end boundary)
+
+    # Fallback: parse AMDGPU metadata notes for register counts (.co files
+    # use this instead of .num_vgpr ABS symbols)
+    if kernels and all(k.num_vgpr == 0 for k in kernels):
+        note_meta = _parse_amdgpu_notes(elf_path)
+        for ki in kernels:
+            if ki.name in note_meta:
+                nm = note_meta[ki.name]
+                ki.num_vgpr = nm.get("vgpr_count", 0)
+                ki.num_sgpr = nm.get("sgpr_count", 0)
+
     _cleanup_temp(elf_path, obj_path)
     return kernels
 
@@ -365,6 +383,62 @@ def diff_kernels(
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────
+
+LLVM_READELF = Path("/opt/rocm/llvm/bin/llvm-readelf")
+
+
+def _parse_amdgpu_notes(elf_path: Path) -> dict[str, dict[str, int]]:
+    """Parse AMDGPU metadata notes for kernel register counts.
+
+    Tensile .co files store vgpr_count/sgpr_count in the ELF note section
+    (NT_AMDGPU_METADATA) rather than as .num_vgpr ABS symbols.
+    """
+    if not LLVM_READELF.exists():
+        return {}
+
+    try:
+        result = subprocess.run(
+            [str(LLVM_READELF), "--notes", str(elf_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+
+    meta: dict[str, dict[str, int]] = {}
+    current_kernel: str | None = None
+
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+
+        # Kernel name line: "    .name:           Cijk_..."
+        # But skip argument .name lines (they're indented deeper or under .args)
+        if stripped.startswith(".name:") and "Cijk_" in stripped:
+            current_kernel = stripped.split(":", 1)[1].strip()
+            meta.setdefault(current_kernel, {})
+        elif stripped.startswith(".vgpr_count:") and current_kernel:
+            try:
+                meta[current_kernel]["vgpr_count"] = int(stripped.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif stripped.startswith(".sgpr_count:") and current_kernel:
+            try:
+                meta[current_kernel]["sgpr_count"] = int(stripped.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif stripped.startswith(".vgpr_spill_count:") and current_kernel:
+            try:
+                meta[current_kernel]["vgpr_spill_count"] = int(stripped.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif stripped.startswith(".sgpr_spill_count:") and current_kernel:
+            try:
+                meta[current_kernel]["sgpr_spill_count"] = int(stripped.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+
+    return meta
 
 
 def _resolve_elf(obj_path: Path) -> Path | None:

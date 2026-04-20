@@ -24,8 +24,10 @@ Flags reference (from docs.github.com/en/copilot/reference/copilot-cli-reference
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from autokit.agents.base import AgentBackend, AgentConfig, AgentResult
@@ -40,6 +42,23 @@ SQUAD_AGENTS = {
     "blueprint": "blueprint",
     "ledger": "ledger",
 }
+
+# Well-known locations for the Copilot CLI binary
+_COPILOT_SEARCH_PATHS = [
+    Path.home() / ".config/Code/User/globalStorage/github.copilot-chat/copilotCli/copilot",
+    Path.home() / ".config/Code - Insiders/User/globalStorage/github.copilot-chat/copilotCli/copilot",
+]
+
+
+def _find_copilot() -> str | None:
+    """Find the copilot CLI binary, checking PATH then known VS Code locations."""
+    found = shutil.which("copilot")
+    if found:
+        return found
+    for p in _COPILOT_SEARCH_PATHS:
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
 
 
 class CopilotBackend(AgentBackend):
@@ -64,7 +83,7 @@ class CopilotBackend(AgentBackend):
         self._inject_endpoints = inject_endpoints
 
     def available(self) -> bool:
-        return shutil.which("copilot") is not None
+        return _find_copilot() is not None
 
     def invoke(
         self,
@@ -74,6 +93,15 @@ class CopilotBackend(AgentBackend):
     ) -> AgentResult:
         cfg = config or AgentConfig()
 
+        copilot_bin = _find_copilot()
+        if not copilot_bin:
+            return AgentResult(
+                agent=agent_name,
+                exit_code=127,
+                backend=self.name,
+                stderr="copilot binary not found in PATH or VS Code installation",
+            )
+
         # Inject profiler metrics into prompt if provided
         if cfg.context:
             prompt = self.inject_metrics_context(prompt, cfg.context)
@@ -82,14 +110,15 @@ class CopilotBackend(AgentBackend):
         if self._inject_endpoints:
             prompt = self._inject_tool_endpoints(prompt)
 
-        agent_id = SQUAD_AGENTS.get(agent_name, agent_name)
+        # Inject agent charter into the prompt so the CLI acts as that agent.
+        # The --agent flag only works for VS Code extension agents, not
+        # standalone squad agents, so we embed identity via prompt.
+        prompt = self._inject_agent_charter(agent_name, prompt)
 
         cmd = [
-            "copilot",
+            copilot_bin,
             "-p",
             prompt,
-            "--agent",
-            agent_id,
             "--allow-all",
             "--no-ask-user",
             "--output-format",
@@ -111,13 +140,17 @@ class CopilotBackend(AgentBackend):
         if cfg.max_turns is not None:
             cmd.extend(["--max-autopilot-continues", str(cfg.max_turns)])
 
+        cwd = str(cfg.cwd) if cfg.cwd else None
+        if cwd and not Path(cwd).is_dir():
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+
         try:
             result = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
                 timeout=cfg.timeout,
-                cwd=str(cfg.cwd) if cfg.cwd else None,
+                cwd=cwd,
             )
         except subprocess.TimeoutExpired:
             return AgentResult(
@@ -126,12 +159,12 @@ class CopilotBackend(AgentBackend):
                 backend=self.name,
                 stderr=f"Agent timed out after {cfg.timeout}s",
             )
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             return AgentResult(
                 agent=agent_name,
                 exit_code=127,
                 backend=self.name,
-                stderr="copilot binary not found in PATH",
+                stderr=f"copilot launch failed: {exc}",
             )
 
         output_lines = _parse_jsonl(result.stdout)
@@ -156,6 +189,25 @@ class CopilotBackend(AgentBackend):
 
         endpoint_context = format_endpoints_for_prompt(include_curl_examples=False)
         return f"{prompt}\n\n{endpoint_context}"
+
+    def _inject_agent_charter(self, agent_name: str, prompt: str) -> str:
+        """Prepend agent identity and charter to the prompt.
+
+        The copilot CLI doesn't support custom --agent names outside VS Code,
+        so we embed the agent's role directly in the prompt text.
+        """
+        agent_id = SQUAD_AGENTS.get(agent_name, agent_name)
+        charter_path = Path(__file__).resolve().parents[3] / ".squad" / "agents" / agent_id / "charter.md"
+
+        header = f"You are {agent_id.capitalize()}, a GPU kernel optimization agent.\n"
+        if charter_path.is_file():
+            charter = charter_path.read_text()
+            # Truncate charter to keep prompt reasonable
+            if len(charter) > 3000:
+                charter = charter[:3000] + "\n[charter truncated]"
+            header = f"{charter}\n\n---\n\nTask:\n"
+
+        return f"{header}{prompt}"
 
 
 def _parse_jsonl(stdout: str) -> list[dict[str, Any]]:

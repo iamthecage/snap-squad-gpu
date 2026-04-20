@@ -191,7 +191,7 @@ The given kernel name example is a GEMM. The different parts of the kernel name 
 | VW | VectorWidth | -1 |
 | WSGRA | WaveSeparateGlobalReadA | 0 |
 | WSGRB | WaveSeparateGlobalReadB | 0 |
-| WS | WavefrontSize | 64 | *(gfx1201/RDNA4: must use 32, not 64; this default is CDNA-oriented)* |
+| WS | WavefrontSize | 64 |
 | WG | WorkGroup | [16, 16, 1] |
 | WGM | WorkGroupMapping | 8 |
 | WGMT | WorkGroupMappingType | B |

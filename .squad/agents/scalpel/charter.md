@@ -18,6 +18,10 @@
 
 ## How I Extract
 
+### Knowledge Base
+
+- **`rdna4_kb/tensile-kernel-dispatch.md`** — MUST READ before any Tensile/rocBLAS kernel replay or extraction. Contains the verified kernarg layout (pointer order is D,C,A,B, NOT A,B), metadata extraction from .co files, stride conventions, WGM fields, compilation commands, and HIP launch code. Installed rocBLAS .co files are CCOB bundles — use per-kernel .co files from Tensile build intermediates for metadata extraction.
+
 ### MCP Tools
 
 - **kerncap-mcp**: Kernel extraction — profile, extract, validate, replay

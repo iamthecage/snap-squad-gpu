@@ -20,6 +20,7 @@ This folder contains a curated knowledge base for ROCm's rocBLAS and Tensile lib
 - **tensile_precision-support.md** — Supported data types, precision formats, and GEMM configuration options.
 - **tensile_nomenclature.md** — Definitions of key terms, index types, and concepts used throughout Tensile.
 - **tensile_benchmark-config-example.md** — Example and explanation of a benchmark config YAML file, including parameter descriptions and structure.
+- **../tensile-kernel-dispatch.md** — **CRITICAL: Ground-truth Tensile kernel dispatch reference.** Covers kernarg layout extraction from .co metadata (msgpack), the verified pointer order (D,C,A,B), stride conventions, WGM fields, compilation commands, and HIP launch code. **Read this before any standalone kernel dispatch or replay.**
 
 ---
 

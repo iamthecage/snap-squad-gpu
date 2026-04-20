@@ -18,6 +18,11 @@
 
 ## How I Optimize
 
+### Knowledge Base
+
+- **`rdna4_kb/tensile-kernel-dispatch.md`** — MUST READ when working with Tensile/rocBLAS kernels. Contains the verified kernarg layout, compilation commands (amdclang++ assemble + link), stride conventions, and launch parameters. The kernarg pointer order is D,C,A,B. Use `-mno-wavefrontsize64` for wave32 (RDNA4).
+- **`rdna4_kb/rocblas/INDEX.md`** — Index of all rocBLAS/Tensile reference documentation including kernel parameters, precision support, and nomenclature.
+
 ### MCP Tools
 
 - **hip-compiler-mcp**: Compile optimized kernel variants
